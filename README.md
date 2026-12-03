@@ -6,6 +6,8 @@
 
 普通版免费开源，包含原生文字编辑；Figma 重建与专属流程不在本仓库中。这里发布的是独立的 PS 版本，不携带私人总仓库或其他版本的历史。
 
+**付费 Pro 版**：[获取 Pro](https://skillpay.alipay.com/public/lsf)，前往查看与购买。
+
 ![图层拆分 Skill · 展开图层](examples/cover/preview.png)
 
 [查看封面 HTML 与组件源码](examples/cover/)
