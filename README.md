@@ -8,9 +8,7 @@
 
 **付费 Pro 版**：[获取 Pro](https://skillpay.alipay.com/public/lsf)，前往查看与购买。
 
-![图层拆分 Skill · 展开图层](examples/cover/preview.png)
-
-[查看封面 HTML 与组件源码](examples/cover/)
+![图片拆层 Skill · 拼贴人像与可编辑 PSD 图层](assets/lsf-image-to-layered-psd-cover.png)
 
 ## 能做什么
 
