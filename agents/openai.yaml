@@ -1,4 +1,4 @@
 interface:
   display_name: "图片拆层 · PS 普通版"
-  short_description: "重建分层PSD与原生可编辑文字；核验字体，提供候选对比图，交付独立素材与完整背景"
-  default_prompt: "使用 $lsf-image-to-layered-psd 处理我上传的图片并输出分层 PSD，普通文字保留原生编辑；未指定尺寸时先让我选择，未知字体提供候选同文对比图，获同意后应用并保存验证。"
+  short_description: "重建分层PSD与原生可编辑文字；自动检测宿主内置生图与NB3/GPT2.6并默认推荐Nano Banana 3"
+  default_prompt: "使用 $lsf-image-to-layered-psd 处理我上传的图片并输出分层 PSD，普通文字保留原生编辑；先静默读取原图尺寸并运行本地能力探测，将未指定的输出尺寸（原尺寸/2K/4K/自定义）与可用生图引擎（自动检测宿主内置如豆包 Seedream 5.5 / Codex 1K GPT Image 2 / Antigravity Nano Banana 3 及 AI Studio / API，可用时默认推荐 Nano Banana 3）一次列出让我选择，未知字体提供候选同文对比图，获同意后应用并保存验证。"

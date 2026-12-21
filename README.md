@@ -16,7 +16,7 @@
 - 对复杂位图逐元素修复、补全遮挡，并输出真实透明 PNG 和完整背景。
 - 核验字体和原文，将普通文字重建为可直接改字的原生文字层；字体不能确认时提供候选同文对比图，由你接受后应用。
 - 原生保留能准确复现的填充、渐变与规则形状。特殊字标和复杂材质可保留图形/位图，并说明编辑边界。
-- 使用当前客户端的内置生图工具，或你自己配置的受支持 API。
+- 使用当前客户端的内置生图工具（自动检测豆包 Seedream 5.5、Codex 1K GPT Image 2、Antigravity Nano Banana 3），或 AI Studio / 自定义 API 接入 Nano Banana 3（支持原生透明底、2K/4K/8K 与单次 3–6 层图层拆解）与 GPT Image 2.6；可用时默认推荐 Nano Banana 3。
 - 输出原尺寸、2K（长边 2048）、4K（长边 4096）或自定义尺寸。放大素材会注明非原生细节。
 
 完整任务交付：PSD、独立透明 PNG、完整背景 PNG、真实图层合成预览，以及必要的字体/尺寸/验证说明。
@@ -86,7 +86,7 @@ skills CLI 有自己的 Node.js 要求；不使用它也能通过上面的方式
 
 ## 生图与 API
 
-有可用内置生图工具时直接按其实际能力使用。选择 API 时，当前适配 openai-images 与 gemini-generate-content 两种同步契约；模型 ID、参数、透明支持与费用以你指定的服务为准，不是任意地址都兼容。
+有可用内置生图工具时自动按宿主实际能力使用（注意 Codex 内置生图限 1K 级分辨率，需要 2K/4K 大背景或高材质细节时可切 Nano Banana 3 或自定义多 K API）。运行 `python scripts/image_api.py --detect` 可纯本地探测 Nano Banana 3 与 GPT Image 2.6 可用性。选择 API 时，当前适配 openai-images 与 gemini-generate-content 两种同步契约（支持 Nano Banana 3 `layer_decomposition` 多图层拆解）；模型 ID、参数、透明支持与费用以你指定的服务为准，不是任意地址都兼容。
 
 密钥放环境变量或私有凭据文件，不放在聊天演示、skill、普通任务配置或仓库里。附带 [示例配置](examples/image-api.example.json) 使用无服务的保留域名，实际调用前必须替换地址和模型，按 [API 说明](references/custom-image-api.md) 使用。脚本不自动重试收费请求。
 

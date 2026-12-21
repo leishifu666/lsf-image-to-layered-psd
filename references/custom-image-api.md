@@ -13,7 +13,7 @@
 ## 支持的同步接口契约
 
 - openai-images：无参考图用 images/generations 的 JSON；有参考图用 images/edits 的 multipart。读取一张 data[].b64_json 或 data[].url。参考字段 image[] 可按服务要求改为 image；可用 auth_header/auth_prefix 配置鉴权名称和前缀，不直接塞含密钥的 headers。
-- gemini-generate-content：调用 models/{model}:generateContent，参考图为 inlineData；读取最终的 candidates[].content.parts[].inlineData（兼容 inline_data），忽略 thought 图片。默认 x-goog-api-key。
+- gemini-generate-content：调用 models/{model}:generateContent，参考图为 inlineData；读取最终的 candidates[].content.parts[].inlineData（兼容 inline_data），忽略 thought 图片。默认 x-goog-api-key。单元素任务默认要求返回 1 张图；当任务 JSON 设置 `"mode": "layer_decomposition"`（或 `"allow_multiple_outputs": true`）时，可接收 **Nano Banana 3** 单次图层拆解返回的 3–6 张全画布图层，按 `<id>_L01.png`、`<id>_L02.png`…落盘并逐层检查像素与 Alpha。
 
 支持这些结构不代表任意服务都兼容。异步轮询、Chat Completions、Interactions 或其他协议需要按实际官方文档增加适配，不能只换 URL。generation_path、edit_path、generate_content_path 仅调整同一基础地址下的相对路径。
 
@@ -49,7 +49,21 @@ Python 3.10+，依赖 Pillow；HTTP 使用标准库，不依赖模型 SDK。安�
 }
 ```
 
-OpenAI 契约中 transparent 元素会按 true/false 发送 background=transparent/opaque；服务明确不支持时可设 send_background_parameter=false，但仍须检查实际 Alpha，不能实色冒充透明。generation_config 按用户服务当前文档填写，不猜测档位字段。
+OpenAI 契约中 transparent 元素会按 true/false 发送 background=transparent/opaque；服务明确不支持时可设 send_background_parameter=false，但仍须检查实际 Alpha，不能实色冒充透明。
+
+Nano Banana 3（`gemini-nano-banana-3`，使用 Gemini Generate Content 协议，如通过 `responseFormat.image` 指定 `2K / 4K / 8K` 档位）原生支持 RGBA Alpha 透明底与单次 3–6 层全画布拆解（复杂海报建议先用 `2K` 拆层验收后再按需放大）。`generation_config` 仍按当前服务商文档填写，不猜测未核实的字段。若本机已安装 `lsf-ai-agent`，也可通过其已核验的 AI Studio / Flow 或 OpenAI 图像通道调用，费用与额度提示以对应工具为准。
+
+## 前置能力探测（纯本地，零网络请求）
+
+决定走外部模型还是回退当前宿主内置生图前，先运行：
+
+```text
+python scripts/image_api.py --detect
+```
+
+该命令只读取本地环境变量（`GEMINI_API_KEY` / `GOOGLE_API_KEY` / `LSF_IMAGE_API_KEY` / `OPENAI_API_KEY`）、`lsf-ai-agent` 凭据状态及 `ego-browser` 可用性，不发起任何联网请求或付费探测。根据输出：
+- 若 `nano_banana_3.available` 或 `gpt_image_2_6.available` 为 `true`：把实际可用项与当前宿主内置生图工具一并给用户选择，并默认推荐 **Nano Banana 3**；
+- 若两者均为 `false`：直接回退调用宿主内置生图工具（豆包调 `Seedream 5.5`、Codex 调内置 `GPT Image 2`、Antigravity 调内置 `Nano Banana 3`；若在 Codex 内置 1K 分辨率下需要大图背景或更高材质真实感，结合 [output-resolution.md](output-resolution.md) 提示并在最终尺寸处理时披露）。
 
 ## 元素任务
 
@@ -75,6 +89,22 @@ OpenAI 契约中 transparent 元素会按 true/false 发送 background=transpare
     "expected_size": [
       1024,
       1024
+    ]
+  }
+]
+```
+
+Nano Banana 3 单次图层拆解任务示例（`mode: "layer_decomposition"`，把返回的 3–6 张全画布图层按 `D01_L01.png`、`D01_L02.png`…保存；`transparent_layers` 默认 `"after_first"`，校验第 2 层起的所有前景图层须具备真实 Alpha，也可传 `"all"`、`"none"` 或 1-based 图层编号数组）：
+
+```json
+[
+  {
+    "id": "D01",
+    "mode": "layer_decomposition",
+    "transparent_layers": "after_first",
+    "prompt": "Decompose the attached image into 4 full-canvas aligned RGBA PNG layers: Layer 1 complete background with foreground objects and text removed; Layer 2 main subject on transparent RGBA background; Layer 3 secondary elements on transparent RGBA background.",
+    "images": [
+      "reference.png"
     ]
   }
 ]

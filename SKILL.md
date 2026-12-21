@@ -1,6 +1,6 @@
 ---
 name: lsf-image-to-layered-psd
-description: "将图片重建为可编辑的 Photoshop 分层 PSD，交付独立透明 PNG、完整背景和预览。普通文字核验字体后保留原生文字层；未知字体出候选对比图供选择。支持内置生图或用户配置的 API，以及原尺寸、2K、4K、自定义输出。仅分析或维护技能时不处理图片。"
+description: "将图片重建为可编辑的 Photoshop 分层 PSD，交付独立透明 PNG、完整背景和预览。普通文字核验字体后保留原生文字层；未知字体出候选对比图供选择。自动检测宿主内置生图（豆包 Seedream 5.5、Codex 1K GPT Image 2、Antigravity Nano Banana 3）及 AI Studio / 自定义 API 的 Nano Banana 3 与 GPT Image 2.6，可用时默认推荐 Nano Banana 3（原生透明底、2K/4K/8K、单次 3–6 层图层拆解），以及原尺寸、2K、4K、自定义输出。仅分析或维护技能时不处理图片。"
 ---
 
 # 图片拆层 · PS 普通版
@@ -11,12 +11,13 @@ description: "将图片重建为可编辑的 Photoshop 分层 PSD，交付独立
 
 ## 确定尺寸和生图入口
 
-先查看原图，保留源文件。用户已指定尺寸、倍率或生图方式时直接使用；不要重复询问已明确的事项。
+先查看原图，保留源文件；并静默运行 `python scripts/image_api.py --detect`（纯本地、零网络）检测外部 **Nano Banana 3（`gemini-nano-banana-3`）** 与 **GPT Image 2.6（`gpt-image-2.6-flare` / `sunburst`）** 可用性，同时识别当前宿主 Agent 内置生图工具与已授权可用的 Google AI Studio（Gemini Pro）入口。用户已指定尺寸、倍率或生图方式时直接使用；不要重复询问已明确的事项。
 
-- 未指定尺寸：一次提供原尺寸、2K（长边 2048 px）、4K（长边 4096 px）、自定义宽×高选项。保持原图比例；比例冲突时先解释并取得选择，不擅自拉伸或裁切。
-- 未选 API 且当前环境有可用的内置生图工具：按其真实契约使用。若环境提供 imagegen 技能，按该技能操作；不能假定任意客户端自带生图能力。
-- 用户选择自定义 API：按 [custom-image-api.md](references/custom-image-api.md) 核对地址、协议、模型和密钥来源；缺必要配置时询问，继续不依赖生图的分析。提供密钥不等于要求测试收费生图。
-- 内置生图不可用时，说明可选 API 方式与缺项；不要把裁切、插值放大或缓存图冒充完成了重绘。
+- **未指定尺寸**：一次提供原尺寸、2K（长边 2048 px）、4K（长边 4096 px）、自定义宽×高选项。保持原图比例；比例冲突时先解释并取得选择，不擅自拉伸或裁切。
+- **宿主内置生图工具（自动识别并调用）**：根据当前运行的客户端自动识别其内置生图能力（以会话实际暴露的工具为准）：豆包调用 `Seedream 5.5`；Codex 调用内置 `GPT Image 2`（**受限于 1K 级输出**，需要 2K/4K 大背景图或高材质保真时建议切换 Nano Banana 3 或自定义多 K API）；Antigravity 调用内置 `Nano Banana 3`。若用户持有 Gemini Pro 账号且可使用 Google AI Studio，也可通过已授权渠道调用 AI Studio 里的 **Nano Banana 3** 生成原生透明底图片。
+- **外部引擎可用时默认推荐 Nano Banana 3**：检测到可用 Nano Banana 3 或 GPT Image 2.6 时，连同当前宿主内置工具一并让用户确认并**默认推荐 Nano Banana 3**（原生支持 RGBA Alpha 透明底、2K/4K/8K 与单次 3–6 层图层拆解含遮挡背景补全，材质质感保留较稳；GPT Image 2.6 支持高保真逐元素并发透明重建，输出后须复核表面是否存在局部纹理伪影或涂抹感）。两者均不可用时直接回退当前宿主内置生图工具，不卡在外部配置上。
+- **用户选择自定义 API**：按 [custom-image-api.md](references/custom-image-api.md) 核对地址、协议、模型和密钥来源；缺必要配置时询问，继续不依赖生图的分析。提供密钥不等于要求测试收费生图。
+- **内置生图不可用时**：说明可选 API 方式与缺项；不要把裁切、插值放大或缓存图冒充完成了重绘。
 
 读取 [output-resolution.md](references/output-resolution.md)，分别记录目标画布、请求规格、实际返回像素和输出处理。所选尺寸必须落实到 PSD、背景、统一画布 PNG 和预览；合格素材像素不足时按目标尺寸等比输出，并注明原始像素、倍率和非原生细节，不能把放大文件宣传成原生 4K。
 

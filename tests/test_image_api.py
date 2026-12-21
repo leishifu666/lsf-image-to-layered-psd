@@ -128,6 +128,84 @@ class ImageApiTests(unittest.TestCase):
         with patch.object(api, "fetch", return_value=json.dumps(response).encode()):
             self.assertEqual(api.generate(config, key, {**self.job, "_images": []}), png())
 
+    def test_detect_capabilities_prefers_nano_banana_3_over_gpt(self):
+        fake_env = {
+            "GEMINI_API_KEY": "fake-gemini-key",
+            "OPENAI_API_KEY": "fake-openai-key",
+        }
+        empty_skills = Path(self.temp.name) / "empty-skills"
+        empty_skills.mkdir(exist_ok=True)
+        with patch.dict(os.environ, fake_env, clear=True), patch.object(api.shutil, "which", return_value=None):
+            detected = api.detect_capabilities(skills_root=empty_skills)
+        self.assertEqual(detected["network_requests"], 0)
+        self.assertTrue(detected["nano_banana_3"]["available"])
+        self.assertTrue(detected["gpt_image_2_6"]["available"])
+        self.assertEqual(detected["recommended"], "nano-banana-3")
+        self.assertTrue(detected["should_prompt_user"])
+
+    def test_detect_capabilities_falls_back_to_builtin_when_unconfigured(self):
+        empty_skills = Path(self.temp.name) / "no-skills"
+        empty_skills.mkdir(exist_ok=True)
+        with patch.dict(os.environ, {}, clear=True), patch.object(api.shutil, "which", return_value=None):
+            detected = api.detect_capabilities(skills_root=empty_skills)
+        self.assertEqual(detected["network_requests"], 0)
+        self.assertFalse(detected["nano_banana_3"]["available"])
+        self.assertFalse(detected["gpt_image_2_6"]["available"])
+        self.assertEqual(detected["recommended"], "builtin")
+        self.assertFalse(detected["should_prompt_user"])
+
+    def test_gemini_layer_decomposition_saves_layers_and_checks_alpha(self):
+        config_data = {
+            "protocol": "gemini-generate-content",
+            "base_url": "https://api.example.invalid/v1",
+            "model": "gemini-nano-banana-3",
+            "api_key_env": "LSF_TEST_IMAGE_KEY",
+        }
+        self.config_file.write_text(json.dumps(config_data), encoding="utf-8")
+        jobs_data = [{
+            "id": "D01",
+            "mode": "layer_decomposition",
+            "prompt": "decompose into layers",
+            "images": [],
+        }]
+        self.jobs_file.write_text(json.dumps(jobs_data), encoding="utf-8")
+        response = {"candidates": [{"content": {"parts": [
+            {"thought": True, "inlineData": {"data": "ignored"}},
+            {"inlineData": {"data": base64.b64encode(png(alpha=False)).decode()}},
+            {"inlineData": {"data": base64.b64encode(png(alpha=True)).decode()}},
+            {"inlineData": {"data": base64.b64encode(png(alpha=True)).decode()}},
+        ]}}]}
+        with patch.object(api, "fetch", return_value=json.dumps(response).encode()):
+            summary = api.run(self.config_file, self.jobs_file, self.output)
+        self.assertEqual(summary["succeeded"], 1)
+        res = summary["results"][0]
+        self.assertEqual(res["layer_count"], 3)
+        self.assertEqual([o["required_alpha"] for o in res["outputs"]], [False, True, True])
+        for idx in (1, 2, 3):
+            self.assertTrue((self.output / f"D01_L0{idx}.png").exists())
+
+        # Opaque foreground in L02 must trigger needs_review under default after_first rule.
+        bad_output = Path(self.temp.name) / "out_bad"
+        bad_response = {"candidates": [{"content": {"parts": [
+            {"inlineData": {"data": base64.b64encode(png(alpha=False)).decode()}},
+            {"inlineData": {"data": base64.b64encode(png(alpha=False)).decode()}},
+        ]}}]}
+        with patch.object(api, "fetch", return_value=json.dumps(bad_response).encode()):
+            bad_summary = api.run(self.config_file, self.jobs_file, bad_output)
+        self.assertEqual(bad_summary["needs_review"], 1)
+        self.assertEqual(bad_summary["results"][0]["status"], "needs_review")
+
+    def test_gemini_single_image_mode_rejects_multiple_images(self):
+        config, key = api.load_config(self.config_file)
+        config["protocol"] = "gemini-generate-content"
+        response = {"candidates": [{"content": {"parts": [
+            {"inlineData": {"data": base64.b64encode(png()).decode()}},
+            {"inlineData": {"data": base64.b64encode(png()).decode()}},
+        ]}}]}
+        with patch.object(api, "fetch", return_value=json.dumps(response).encode()):
+            with self.assertRaises(api.ProviderError):
+                api.generate(config, key, {**self.job, "_images": []})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -13,7 +13,9 @@ import io
 import json
 import os
 import re
+import shutil
 import socket
+import subprocess
 import time
 import urllib.error
 import urllib.parse
@@ -186,12 +188,22 @@ def prepare_job(job, jobs_dir, output_dir):
         raise ValueError("Element ID must be a safe, unique filename")
     if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", id_, re.I):
         raise ValueError("Reserved filename")
-    if list(output_dir.glob(id_ + ".*")):
+    if list(output_dir.glob(id_ + ".*")) or list(output_dir.glob(id_ + "_L[0-9][0-9].*")):
         raise ValueError("Element output already exists; use a new ID or reuse the saved result")
     if not isinstance(job.get("prompt"), str) or not job["prompt"].strip():
         raise ValueError("Each element needs a non-empty prompt")
     if "transparent" in job and not isinstance(job["transparent"], bool):
         raise ValueError("transparent must be true or false")
+    mode = job.get("mode", "single")
+    if mode not in ("single", "layer_decomposition"):
+        raise ValueError("mode must be single or layer_decomposition")
+    allow_multi = job.get("allow_multiple_outputs", mode == "layer_decomposition")
+    if not isinstance(allow_multi, bool):
+        raise ValueError("allow_multiple_outputs must be true or false")
+    transparent_layers = job.get("transparent_layers", "after_first" if allow_multi else None)
+    if transparent_layers is not None and transparent_layers not in ("all", "after_first", "none"):
+        if not (isinstance(transparent_layers, list) and all(isinstance(i, int) and not isinstance(i, bool) and i >= 1 for i in transparent_layers)):
+            raise ValueError("transparent_layers must be 'all', 'after_first', 'none', or a list of 1-based layer indices")
     expected = job.get("expected_size")
     if expected is not None and (not isinstance(expected, list) or len(expected) != 2 or
             any(isinstance(v, bool) or not isinstance(v, int) or v <= 0 for v in expected)):
@@ -219,7 +231,7 @@ def prepare_job(job, jobs_dir, output_dir):
         if not mime:
             raise ValueError("Reference format must be PNG, JPEG or WebP")
         images.append((mime, data))
-    return {**job, "_images": images}
+    return {**job, "_images": images, "_allow_multiple_outputs": allow_multi, "_transparent_layers": transparent_layers}
 
 
 def multipart(fields, images, image_field):
@@ -288,12 +300,54 @@ def generate(config, key, job):
                 value = part.get("inlineData", part.get("inline_data"))
                 if value and value.get("data"):
                     images.append(value["data"])
+        if job.get("_allow_multiple_outputs"):
+            if not images:
+                raise ProviderError("Expected one or more final inlineData images; no automatic retry")
+            decoded = [b64_image(item) for item in images]
+            for item_bytes in decoded:
+                if len(item_bytes) > config["max_response_bytes"]:
+                    raise ProviderError("Decoded image exceeds configured byte limit")
+            return decoded
         if len(images) != 1:
             raise ProviderError("Expected one final inlineData image; no automatic retry")
         data = b64_image(images[0])
     if len(data) > config["max_response_bytes"]:
         raise ProviderError("Decoded image exceeds configured byte limit")
-    return data
+    return [data] if job.get("_allow_multiple_outputs") else data
+
+
+def _layer_requires_alpha(job, index_1based):
+    rule = job.get("_transparent_layers")
+    if rule is None:
+        return bool(job.get("transparent"))
+    if rule == "all":
+        return True
+    if rule == "none":
+        return False
+    if rule == "after_first":
+        return index_1based >= 2
+    return index_1based in rule
+
+
+def _validate_single_output(config, job, data, *, require_alpha):
+    info = inspect_image(data)
+    ext = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}.get(info["format"])
+    if not ext:
+        raise ProviderError("Unsupported returned image format")
+    reasons = []
+    expected = job.get("expected_size")
+    if expected is None and config["protocol"] == "openai-images":
+        size = {**config.get("parameters", {}), **job.get("parameters", {})}.get("size", "")
+        if isinstance(size, str) and re.fullmatch(r"[0-9]+x[0-9]+", size):
+            expected = [int(n) for n in size.split("x")]
+    size_matches = [info["width"], info["height"]] == expected if expected is not None else None
+    if expected is not None and [info["width"], info["height"]] != expected:
+        reasons.append("Actual pixel dimensions do not match the request")
+    if require_alpha and (not info["has_alpha_channel"] or not info["transparent_pixels"] or info["alpha_range"][1] == 0):
+        reasons.append("Foreground does not have usable real transparency")
+    if job.get("require_png", True) and info["format"] != "PNG":
+        reasons.append("Provider returned a non-PNG image; retain it and verify a lossless conversion")
+    return info, ext, expected, size_matches, reasons
 
 
 def execute_job(config, key, raw_job, jobs_dir, output_dir):
@@ -301,35 +355,68 @@ def execute_job(config, key, raw_job, jobs_dir, output_dir):
     result = {"id": raw_job.get("id") if isinstance(raw_job, dict) else None, "status": "failed"}
     phase = "preflight"
     data, ext = None, None
+    pending_multi = []
     try:
         job = prepare_job(raw_job, jobs_dir, output_dir)
         phase = "request"
-        data = generate(config, key, job)
-        phase = "validate"
-        info = inspect_image(data)
-        ext = {"PNG": "png", "JPEG": "jpg", "WEBP": "webp"}.get(info["format"])
-        if not ext:
-            raise ProviderError("Unsupported returned image format")
-        file = output_dir / (job["id"] + "." + ext)
-        phase = "save"
-        with file.open("xb") as stream:
-            stream.write(data)
-        result.update({"file": str(file), "pixels": [info["width"], info["height"]], **info, "byte_count": len(data), "resized": False})
-        reasons = []
-        expected = job.get("expected_size")
-        if expected is None and config["protocol"] == "openai-images":
-            size = {**config.get("parameters", {}), **job.get("parameters", {})}.get("size", "")
-            if isinstance(size, str) and re.fullmatch(r"[0-9]+x[0-9]+", size):
-                expected = [int(n) for n in size.split("x")]
-        result["expected_size"] = expected
-        result["size_matches_request"] = result["pixels"] == expected if expected is not None else None
-        if expected is not None and result["pixels"] != expected:
-            reasons.append("Actual pixel dimensions do not match the request")
-        if job.get("transparent") and (not info["has_alpha_channel"] or not info["transparent_pixels"] or info["alpha_range"][1] == 0):
-            reasons.append("Foreground does not have usable real transparency")
-        if job.get("require_png", True) and info["format"] != "PNG":
-            reasons.append("Provider returned a non-PNG image; retain it and verify a lossless conversion")
-        result.update({"status": "needs_review" if reasons else "succeeded", "review_reasons": reasons})
+        raw_out = generate(config, key, job)
+        if job.get("_allow_multiple_outputs"):
+            items = raw_out if isinstance(raw_out, list) else [raw_out]
+            outputs = []
+            all_reasons = []
+            phase = "validate"
+            for idx, item_bytes in enumerate(items, start=1):
+                req_alpha = _layer_requires_alpha(job, idx)
+                info, item_ext, expected, size_matches, reasons = _validate_single_output(config, job, item_bytes, require_alpha=req_alpha)
+                pending_multi.append((idx, item_bytes, item_ext, info, expected, size_matches, reasons, req_alpha))
+            phase = "save"
+            for idx, item_bytes, item_ext, info, expected, size_matches, reasons, req_alpha in pending_multi:
+                file = output_dir / f"{job['id']}_L{idx:02d}.{item_ext}"
+                with file.open("xb") as stream:
+                    stream.write(item_bytes)
+                entry = {
+                    "layer_index": idx,
+                    "file": str(file),
+                    "pixels": [info["width"], info["height"]],
+                    **info,
+                    "byte_count": len(item_bytes),
+                    "resized": False,
+                    "expected_size": expected,
+                    "size_matches_request": size_matches,
+                    "required_alpha": req_alpha,
+                    "status": "needs_review" if reasons else "succeeded",
+                    "review_reasons": reasons,
+                }
+                outputs.append(entry)
+                all_reasons.extend([f"L{idx:02d}: {r}" for r in reasons])
+            result.update({
+                "mode": job.get("mode", "layer_decomposition"),
+                "layer_count": len(outputs),
+                "outputs": outputs,
+                "status": "needs_review" if all_reasons else "succeeded",
+                "review_reasons": all_reasons,
+            })
+        else:
+            data = raw_out
+            phase = "validate"
+            info, ext, expected, size_matches, reasons = _validate_single_output(
+                config, job, data, require_alpha=bool(job.get("transparent"))
+            )
+            file = output_dir / (job["id"] + "." + ext)
+            phase = "save"
+            with file.open("xb") as stream:
+                stream.write(data)
+            result.update({
+                "file": str(file),
+                "pixels": [info["width"], info["height"]],
+                **info,
+                "byte_count": len(data),
+                "resized": False,
+                "expected_size": expected,
+                "size_matches_request": size_matches,
+                "status": "needs_review" if reasons else "succeeded",
+                "review_reasons": reasons,
+            })
     except Exception as exc:
         result["phase"] = phase
         result["status"] = getattr(exc, "status", "unknown" if phase in ("request", "validate") else "failed")
@@ -399,14 +486,81 @@ def run(config_file, jobs_file, output_dir, *, concurrency=None, check=False, em
     return summary
 
 
+def _check_lsf_openai_credential(openai_script):
+    if not openai_script.exists():
+        return False
+    try:
+        proc = subprocess.run(
+            ["python", "-B", "-X", "utf8", str(openai_script), "auth", "--status"],
+            capture_output=True, text=True, timeout=8, check=False,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            payload = json.loads(proc.stdout.strip())
+            return bool(payload.get("key_present") or payload.get("configured"))
+    except Exception:
+        pass
+    return False
+
+
+def detect_capabilities(*, skills_root=None):
+    """Pure local capability detection (zero network calls, zero paid probes)."""
+    root = Path(skills_root) if skills_root else Path(__file__).resolve().parents[2]
+    ai_agent_dir = root / "lsf-ai-agent"
+    openai_script = ai_agent_dir / "scripts" / "openai_image.py"
+    aistudio_script = ai_agent_dir / "scripts" / "aistudio_browser.mjs"
+
+    has_ego = shutil.which("ego-browser") is not None
+    gemini_envs = [k for k in ("GEMINI_API_KEY", "GOOGLE_API_KEY", "LSF_IMAGE_API_KEY") if os.environ.get(k, "").strip()]
+    openai_envs = [k for k in ("OPENAI_API_KEY",) if os.environ.get(k, "").strip()]
+    openai_vault = _check_lsf_openai_credential(openai_script)
+
+    nb3_channels = []
+    if has_ego and aistudio_script.exists():
+        nb3_channels.append("lsf-ai-agent:aistudio-web(ego-browser)")
+    if gemini_envs:
+        nb3_channels.append("env:" + ",".join(gemini_envs))
+
+    gpt26_channels = []
+    if openai_vault:
+        gpt26_channels.append("lsf-ai-agent:openai-image-api(credential-store)")
+    if openai_envs:
+        gpt26_channels.append("env:" + ",".join(openai_envs))
+
+    nb3_ok = bool(nb3_channels)
+    gpt26_ok = bool(gpt26_channels)
+    available = []
+    if nb3_ok:
+        available.append("nano-banana-3")
+    if gpt26_ok:
+        available.append("gpt-image-2.6")
+
+    recommended = "nano-banana-3" if nb3_ok else ("gpt-image-2.6" if gpt26_ok else "builtin")
+    return {
+        "status": "detected",
+        "network_requests": 0,
+        "nano_banana_3": {"available": nb3_ok, "channels": nb3_channels},
+        "gpt_image_2_6": {"available": gpt26_ok, "channels": gpt26_channels},
+        "available_external_models": available,
+        "should_prompt_user": bool(available),
+        "recommended": recommended,
+        "fallback": "builtin",
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", required=True)
-    parser.add_argument("--jobs", required=True)
-    parser.add_argument("--output-dir", required=True)
+    parser.add_argument("--detect", action="store_true", help="Pure local check for Nano Banana 3 / GPT Image 2.6 availability (no network)")
+    parser.add_argument("--config")
+    parser.add_argument("--jobs")
+    parser.add_argument("--output-dir")
     parser.add_argument("--concurrency", type=int, help="Omit to submit all prepared elements concurrently")
     parser.add_argument("--check", action="store_true", help="Local preflight only; no network requests")
     args = parser.parse_args()
+    if args.detect:
+        print(json.dumps(detect_capabilities(), ensure_ascii=False, indent=2))
+        return 0
+    if not (args.config and args.jobs and args.output_dir):
+        parser.error("--config, --jobs, and --output-dir are required unless --detect is used")
     try:
         result = run(args.config, args.jobs, args.output_dir, concurrency=args.concurrency, check=args.check,
                      emit=lambda value: print(json.dumps(value, ensure_ascii=False), flush=True))
